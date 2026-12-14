@@ -25,17 +25,19 @@ class MQTTControlWidget(QWidget):
     ais_ships_updated = pyqtSignal(dict)  # 船舶列表更新信号
 
 
-    def __init__(self, api_service,parent=None):
+    def __init__(self, get_api_service,parent=None):
         super().__init__(parent)
 
         self.mqtt_manager = MQTTManager()
         self.db_manager = None
         # 初始化配置管理器
         self.config_mgr = ConfigManager()
+        self.get_api_service = get_api_service  # 保存函数引用
+
 
         # 添加船舶管理器
         from ship_manager import ShipManager
-        self.ship_manager = ShipManager(api_service)
+        self.ship_manager = ShipManager(get_api_service)
 
         self.init_db()
         self.init_ui()
@@ -53,12 +55,16 @@ class MQTTControlWidget(QWidget):
         self.cleanup_timer.timeout.connect(self.cleanup_offline_ships)
         self.cleanup_timer.start(60000*5)  # 每5分钟检查一次
 
+    @property
+    def api_service(self):
+        """动态获取最新的 api_service（每次访问都调用函数）"""
+        return self.get_api_service()
 
     def init_db(self):
         """连接本地数据库读取MQTT配置"""
         # MQTT连接的配置信息,读取数据库的信息
-        # 创建管理器实例
-        self.db_manager = SQLiteTableManager("test.db")
+        # 创建管理器实例（不传参 -> 自动定位到程序目录下的 test.db）
+        self.db_manager = SQLiteTableManager()
         # 连接到数据库
         if self.db_manager.connect():
             results = self.db_manager.search_records("Internet", {"netChoice": self.config_mgr.get("InternetType")})

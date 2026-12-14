@@ -7,10 +7,30 @@ import os
 from PyQt5.QtGui import QMovie
 
 from led_manager import LEDInfo
+from app_paths import executable_dir, resource_path
+
+# 图片缺失/解码失败的告警去重（同一问题只写一次日志）
+_WARNED_KEYS = set()
+
+
+def _log_once(key: str, message: str):
+    """同一问题只记录一次：控制台 + 文件日志"""
+    if key in _WARNED_KEYS:
+        return
+    _WARNED_KEYS.add(key)
+    print(message)
+    try:
+        from log_manager import write_log
+        write_log(message)
+    except Exception:
+        pass
 
 
 class LEDWidget(QWidget):
     """单个LED灯控制控件"""
+
+    # 图片路径缓存：{文件名: 绝对路径}，避免每次刷新状态都重复查盘
+    _image_path_cache = {}
 
     # 状态图片映射
     STATUS_IMAGES = {
@@ -288,21 +308,22 @@ class LEDWidget(QWidget):
         self.status_label.setText("")
         self.status_label.setPixmap(QPixmap())  # 清除之前的图片
 
-        if os.path.exists(image_path):
-            # 判断是否为 GIF 文件
-            if image_name.lower().endswith('.gif'):
-                # 使用 QMovie 播放 GIF 动画
-                self.movie = QMovie(image_path)
+        if not image_path:
+            # 图片缺失：颜色块兜底（打包环境未找到资源时会走到这里）
+            self._apply_fallback(status, f"未找到状态图片: {image_name}")
+        elif image_name.lower().endswith('.gif'):
+            # 使用 QMovie 播放 GIF 动画
+            movie = QMovie(image_path)
+            if not movie.isValid():
+                # GIF 解码插件缺失或文件损坏
+                movie.deleteLater()
+                self._apply_fallback(status, f"GIF 无法解码: {image_path}")
+            else:
+                self.movie = movie
 
-                # 获取标签的实际大小
-                label_width = self.status_label.width()
-                label_height = self.status_label.height()
-
-                # 如果标签大小为0，使用默认大小
-                if label_width <= 0:
-                    label_width = 70
-                if label_height <= 0:
-                    label_height = 70
+                # 获取标签的实际大小（为0时用默认值）
+                label_width = self.status_label.width() or 70
+                label_height = self.status_label.height() or 70
 
                 # 设置缩放大小，使 GIF 完全填充标签
                 self.movie.setScaledSize(QSize(label_width, label_height))
@@ -317,9 +338,13 @@ class LEDWidget(QWidget):
                 self.movie.start()
 
                 print(f"GIF动画已启动: {image_name}, 大小: {label_width}x{label_height}")
+        else:
+            # 普通图片，使用 QPixmap
+            pixmap = QPixmap(image_path)
+            if pixmap.isNull():
+                # 文件存在但解码失败（格式不支持/文件损坏）
+                self._apply_fallback(status, f"图片无法解码: {image_path}")
             else:
-                # 普通图片，使用 QPixmap
-                pixmap = QPixmap(image_path)
                 # 缩放图片以适应标签，保持比例并完全填充
                 scaled_pixmap = pixmap.scaled(
                     self.status_label.width(),
@@ -328,22 +353,6 @@ class LEDWidget(QWidget):
                     Qt.SmoothTransformation
                 )
                 self.status_label.setPixmap(scaled_pixmap)
-        else:
-            # 如果没有图片，用颜色块代替
-            colors = {0: "#ff0000", 1: "#00ff00", 2: "#0000ff", 3: "#ffff00", 4: "#95a5a6"}
-            color = colors.get(status, "#95a5a6")
-            status_texts = {0: "禁航", 1: "上水", 2: "下水", 3: "半杆", 4: "关闭"}
-
-            self.status_label.setStyleSheet(f"""
-                background-color: {color};
-                border-radius: 8px;
-                min-width: 70px;
-                min-height: 70px;
-                font-size: 12px;
-                color: white;
-            """)
-            self.status_label.setAlignment(Qt.AlignCenter)
-            self.status_label.setText(status_texts.get(status, "关闭"))
 
         self.status_combo.setCurrentIndex(status)
 
@@ -378,17 +387,59 @@ class LEDWidget(QWidget):
         status = self.status_combo.currentIndex()
         self.led_manager.control_led(self.led_info.led_id, status)
 
-    def get_image_path(self, image_name: str) -> str:
-        """获取图片路径"""
-        # 尝试多个可能的路径
-        possible_paths = [
-            os.path.join(os.path.dirname(__file__), "images", "led", image_name),
+    @staticmethod
+    def get_image_path(image_name: str) -> str:
+        """获取 LED 状态图片路径（兼容源码运行与 PyInstaller 打包运行）
+
+        查找顺序：
+          1. 打包资源目录（打包后为 _internal，源码为项目目录）下的 images/led/
+          2. 打包资源目录根下（本项目图片直接放在这里）
+          3. exe 同目录的 images/led/ 与根目录（资源未随包分发时的备用位置）
+          4. 历史布局与当前工作目录（保持旧行为兜底）
+        """
+        cached = LEDWidget._image_path_cache.get(image_name)
+        if cached and os.path.isfile(cached):
+            return cached
+
+        exe_dir = executable_dir()
+        module_dir = os.path.dirname(os.path.abspath(__file__))
+        candidates = [
+            resource_path(os.path.join("images", "led", image_name)),
+            resource_path(image_name),
+            os.path.join(exe_dir, "images", "led", image_name),
+            os.path.join(exe_dir, image_name),
+            os.path.join(module_dir, "images", "led", image_name),
             os.path.join("images", "led", image_name),
-            os.path.join("", "", image_name),
+            image_name,
         ]
 
-        for path in possible_paths:
-            if os.path.exists(path):
+        for path in candidates:
+            if path and os.path.isfile(path):
+                LEDWidget._image_path_cache[image_name] = path
                 return path
 
+        _log_once(
+            "missing:" + image_name,
+            f"[LED] 未找到状态图片 {image_name}，已查找: {candidates}",
+        )
         return ""
+
+    def _apply_fallback(self, status: int, reason: str = ""):
+        """图片不可用时用颜色块兜底（并记录一次原因，便于排查）"""
+        if reason:
+            _log_once("fallback:" + str(status) + ":" + reason, f"[LED] {reason}，改用颜色块显示")
+
+        colors = {0: "#ff0000", 1: "#00ff00", 2: "#0000ff", 3: "#ffff00", 4: "#95a5a6"}
+        color = colors.get(status, "#95a5a6")
+        status_texts = {0: "禁航", 1: "上水", 2: "下水", 3: "半杆", 4: "关闭"}
+
+        self.status_label.setStyleSheet(f"""
+            background-color: {color};
+            border-radius: 8px;
+            min-width: 70px;
+            min-height: 70px;
+            font-size: 12px;
+            color: white;
+        """)
+        self.status_label.setAlignment(Qt.AlignCenter)
+        self.status_label.setText(status_texts.get(status, "关闭"))

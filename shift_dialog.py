@@ -15,9 +15,9 @@ class ShiftDialog(QDialog):
     """值班交接班对话框"""
 
     # 信号：交接班成功
-    shift_success = pyqtSignal(bool,str)  # session_id
+    shift_success = pyqtSignal(bool,str,str)  # 交接成功与否，值班人，session_id
 
-    def __init__(self, api_service, config_mgr, reach_id: int, parent=None):
+    def __init__(self, get_api_service, config_mgr, reach_id: int, parent=None):
         """
         初始化值班交接班对话框
 
@@ -28,7 +28,7 @@ class ShiftDialog(QDialog):
             parent: 父窗口
         """
         super().__init__(parent)
-        self.api_service = api_service
+        self.get_api_service = get_api_service
         self.config_mgr = config_mgr
         self.reach_id = reach_id
 
@@ -55,6 +55,15 @@ class ShiftDialog(QDialog):
 
         self.init_ui()
         self.load_data()
+
+    @property
+    def api_service(self):
+        """动态获取最新的 api_service（每次访问都调用函数）"""
+        try:
+            return self.get_api_service()
+        except Exception as e:
+            print(f"获取 api_service 失败: {e}")
+            return None
 
     def init_ui(self):
         """初始化界面"""
@@ -686,7 +695,7 @@ class ShiftDialog(QDialog):
                 QMessageBox.information(self, "成功",
                                         f"交接班成功！\n主接班人: {mast_worker}\n副接班人: {vice_worker}")
                 session=result["data"]["sessionId"]
-                self.shift_success.emit(True,session)
+                self.shift_success.emit(True,mast_worker,session)
                 # self.accept()
 
         except Exception as e:

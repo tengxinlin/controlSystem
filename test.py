@@ -266,8 +266,8 @@ def generate_simple_test_data(db_manager):
 
 
 if __name__ == "__main__":
-    # 创建数据库管理器
-    db_manager = SQLiteTableManager("test.db")
+    # 创建数据库管理器（不传参 -> 自动定位到程序目录下的 test.db）
+    db_manager = SQLiteTableManager()
 
     if db_manager.connect():
         print("数据库连接成功")

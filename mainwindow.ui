@@ -163,14 +163,14 @@
             <item>
              <widget class="QRadioButton" name="radioButton_work">
               <property name="text">
-               <string>收班</string>
+               <string>开班</string>
               </property>
              </widget>
             </item>
             <item>
              <widget class="QRadioButton" name="radioButton_notwork">
               <property name="text">
-               <string>开班</string>
+               <string>收班</string>
               </property>
              </widget>
             </item>

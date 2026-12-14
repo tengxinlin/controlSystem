@@ -64,7 +64,6 @@ class MapShipDrawer(QObject):
             :param ship:
         """
         js_code = f"""
-        
         updateShipMarker({ship})
         """
 

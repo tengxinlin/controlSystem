@@ -6,6 +6,7 @@ from typing import Dict, List, Tuple, Optional, Union
 from dataclasses import dataclass
 from enum import Enum
 from PyQt5.QtCore import QObject, pyqtSignal
+from numpy.core.records import record
 from sqlalchemy import false
 
 from mileage_region_manager import MileageRegionManager
@@ -44,8 +45,6 @@ class ShipInfo:
     arrival_time: float = 0 #到达揭示区域的时间，用来计算队列的等待时间
 
 
-
-
     def to_dict(self):
         """转换为字典"""
         return {
@@ -73,7 +72,7 @@ class ShipManager(QObject):
     ship_removed = pyqtSignal(str)  # 船舶移除 (MMSI)
     update_queue_status = pyqtSignal(str, object,object,object)  # 更新船舶队列状态信息 (MMSI, 新方向)
 
-    def __init__(self,api_service,mileage_manager=None,reach=None,queue_manager=None):
+    def __init__(self,get_api_service,mileage_manager=None,reach=None,queue_manager=None):
         super().__init__()
         self.queue_manager = queue_manager
         self.ships: Dict[str, ShipInfo] = {}  # MMSI -> ShipInfo
@@ -84,12 +83,14 @@ class ShipManager(QObject):
         # 用于记录船舶是否在计算范围内
         self.ships_in_calc_range = {}  # mmsi -> 计算范围类型 ('up'/'down')
 
-        self.api_service=api_service
         self.mileage_manager = mileage_manager  # 直接持有引用
-        self.current_reach=reach #引用控制河段的信息
 
-        # 创建管理器实例
-        self.db_manager = SQLiteTableManager("test.db")
+        self.current_reach=reach #引用控制河段的信息
+        self.get_api_service = get_api_service  # 保存函数引用
+
+
+        # 创建管理器实例（不传参 -> 自动定位到程序目录下的 test.db）
+        self.db_manager = SQLiteTableManager()
         # 连接到数据库
         self.db_manager.connect()
 
@@ -103,6 +104,11 @@ class ShipManager(QObject):
 
         # 存储船舶的上一个位置（用于跨线检测）
         self.ship_prev_position = {}  # mmsi -> (lat, lon)
+
+    @property
+    def api_service(self):
+        """动态获取最新的 api_service（每次访问都调用函数）"""
+        return self.get_api_service()
 
     def set_mileage_manager(self, mileage_manager,reach,queue_manager):
         """设置航道里程管理器"""
@@ -288,7 +294,7 @@ class ShipManager(QObject):
                 self._add_to_track_history(mmsi, ship.longitude,
                                            ship.latitude, current_time)
 
-                # 发射更新信号
+                # 发射更新信号，让地图去更新船舶
                 self.ship_updated.emit(ship.to_dict())
                 return None
 
@@ -507,67 +513,67 @@ class ShipManager(QObject):
 
         return pos_info
 
-    def update_ship(self, ship_info: ShipInfo, min_update_interval: float = 5.0):
-        """
-        更新船舶信息给map用
-
-        Args:
-            ship_info: 新的船舶信息
-            min_update_interval: 最小更新间隔（秒），默认5秒
-
-        Returns:
-            bool: 是否执行了更新
-        """
-        import time
-
-        current_time = time.time()
-        mmsi = ship_info.MMSI
-
-        # 检查是否已有该船舶
-        if mmsi in self.ships:
-            old_ship = self.ships[mmsi]
-
-            # 检查上次更新时间是否在最小间隔内
-            time_diff = current_time - old_ship.last_update
-            if time_diff < min_update_interval:
-                # 可选：记录调试信息
-                # print(f"船舶 {mmsi} 更新过于频繁，上次更新在 {time_diff:.2f} 秒前，跳过更新")
-                return False
-
-            # 可选：记录重要更新（比如位置变化较大时）
-            position_changed = self._significant_position_change(
-                old_ship, ship_info, threshold_meters=10
-            )
-
-            if position_changed:
-                print(f"船舶 {mmsi} 位置显著变化，距上次更新 {time_diff:.2f} 秒")
-
-            # 更新时间戳
-            ship_info.last_update = current_time
-
-
-            # 更新信息
-            self.ships[mmsi] = ship_info
-
-            # 添加到轨迹历史
-            self._add_to_track_history(mmsi, ship_info.longitude,
-                                       ship_info.latitude, current_time)
-
-            # 发射更新信号
-            self.ship_updated.emit(ship_info.to_dict())
-            return True
-        else:
-            # 添加新船舶，不需要检查时间
-            print(f"添加新船舶: {mmsi} - {ship_info.name}")
-            ship_info.last_update = current_time
-            self.ships[mmsi] = ship_info
-            self._init_track_history(mmsi)
-            self._add_to_track_history(mmsi, ship_info.longitude,
-                                       ship_info.latitude, current_time)
-
-            # 发射添加信号
-            self.ship_updated.emit(ship_info.to_dict())
-            return True
+    # def update_ship(self, ship_info: ShipInfo, min_update_interval: float = 5.0):
+    #     """
+    #     更新船舶信息给map用
+    #
+    #     Args:
+    #         ship_info: 新的船舶信息
+    #         min_update_interval: 最小更新间隔（秒），默认5秒
+    #
+    #     Returns:
+    #         bool: 是否执行了更新
+    #     """
+    #     import time
+    #
+    #     current_time = time.time()
+    #     mmsi = ship_info.MMSI
+    #
+    #     # 检查是否已有该船舶
+    #     if mmsi in self.ships:
+    #         old_ship = self.ships[mmsi]
+    #
+    #         # 检查上次更新时间是否在最小间隔内
+    #         time_diff = current_time - old_ship.last_update
+    #         if time_diff < min_update_interval:
+    #             # 可选：记录调试信息
+    #             # print(f"船舶 {mmsi} 更新过于频繁，上次更新在 {time_diff:.2f} 秒前，跳过更新")
+    #             return False
+    #
+    #         # 可选：记录重要更新（比如位置变化较大时）
+    #         position_changed = self._significant_position_change(
+    #             old_ship, ship_info, threshold_meters=10
+    #         )
+    #
+    #         if position_changed:
+    #             print(f"船舶 {mmsi} 位置显著变化，距上次更新 {time_diff:.2f} 秒")
+    #
+    #         # 更新时间戳
+    #         ship_info.last_update = current_time
+    #
+    #
+    #         # 更新信息
+    #         self.ships[mmsi] = ship_info
+    #
+    #         # 添加到轨迹历史
+    #         self._add_to_track_history(mmsi, ship_info.longitude,
+    #                                    ship_info.latitude, current_time)
+    #
+    #         # 发射更新信号
+    #         self.ship_updated.emit(ship_info.to_dict())
+    #         return True
+    #     else:
+    #         # 添加新船舶，不需要检查时间
+    #         print(f"添加新船舶: {mmsi} - {ship_info.name}")
+    #         ship_info.last_update = current_time
+    #         self.ships[mmsi] = ship_info
+    #         self._init_track_history(mmsi)
+    #         self._add_to_track_history(mmsi, ship_info.longitude,
+    #                                    ship_info.latitude, current_time)
+    #
+    #         # 发射添加信号
+    #         self.ship_updated.emit(ship_info.to_dict())
+    #         return True
 
     def update_ship_with_crossing_detection(self, ship_info: ShipInfo, channel_position: dict):
         """

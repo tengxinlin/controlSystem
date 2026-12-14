@@ -8,6 +8,7 @@ from PyQt5.QtCore import Qt, pyqtSignal, QThread
 from PyQt5.QtGui import QFont, QPixmap, QPalette, QColor, QIcon
 from config import ConfigManager
 from APIManager import APIService
+from log_manager import write_log
 
 
 class LoginThread(QThread):
@@ -340,10 +341,15 @@ class LoginDialog(QDialog):
         self.login_thread.finished.connect(self.login_thread.deleteLater)  # 线程结束后自动清理
         self.login_thread.start()
 
+        network_type = "内网" if self.internal_radio.isChecked() else "外网"
+        url = getattr(self.api_service, "base_url", "")
+        write_log(f"[登录] 开始登录: 用户={username}, 网络={network_type}, 地址={url}")
+
     def on_login_finished(self, success):
         """登录完成的回调"""
         if success:
             self.status_label.setText("登录成功")
+            write_log(f"[登录] 登录成功: 用户={self.username_edit.text().strip()}")
 
             # 获取网络类型
             network_type = "内网" if self.internal_radio.isChecked() else "外网"
@@ -356,6 +362,7 @@ class LoginDialog(QDialog):
 
         else:
             error_msg = getattr(self.api_service, 'last_error', '用户名或密码错误')
+            write_log(f"[登录] 登录失败: 用户={self.username_edit.text().strip()}, 原因={error_msg}")
             self.status_label.setText(error_msg)
             self.password_edit.clear()
             self.password_edit.setFocus()
@@ -367,6 +374,7 @@ class LoginDialog(QDialog):
 
     def on_login_error(self, error_msg):
         """登录错误的回调"""
+        write_log(f"[登录] 登录异常: {error_msg}")
         self.status_label.setText(f"登录异常: {error_msg}")
         self.login_btn.setEnabled(True)
     def clear_input(self):

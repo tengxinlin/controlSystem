@@ -14,11 +14,6 @@
     "other_settings": {
         "theme": "light"
     },
-    "login": {
-        "remember_password": true,
-        "last_username": "梁山",
-        "last_password": "Cqhdj@2024"
-    },
     "network": {
         "internal": {
             "ip": "http://172.18.17.149:2504",
@@ -29,13 +24,13 @@
             "name": "外网"
         }
     },
-    "controlRiverName": "铜锣峡",
-    "reachCode": 35,
+    "controlRiverName": "黄草峡",
+    "reachCode": 38,
+    "InternetType": "外网",
     "shipDataSource": "ais",
     "aisTimeliness": 5,
-    "InternetType": "外网",
     "waterLevel": 3.0,
-    "weather": "阴",
+    "weather": "晴",
     "weather_list": [
         "晴",
         "阴",
@@ -55,5 +50,11 @@
         "多云": "⛅",
         "雪": "❄️",
         "大风": "💨"
+    },
+    "work_status": "开班",
+    "login": {
+        "remember_password": true,
+        "last_username": "梁山",
+        "last_password": "Cqhdj@2024"
     }
 }

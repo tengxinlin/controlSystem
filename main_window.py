@@ -50,6 +50,8 @@ from PyQt5.QtWidgets import QApplication, QMainWindow, QVBoxLayout, QSizePolicy
 from mainwindow import Ui_MainWindow  # 导入转换后的UI类
 from FoliumMapWidget import FoliumMapWidget
 from config import ConfigManager  # 假设 config_manager.py 在同一目录
+from app_paths import DB_FILENAME, data_path, describe_paths, executable_dir, resource_path
+from log_manager import get_log_file, init_logging, install_excepthook, write_log
 from mqtt_ui import MQTTControlWidget
 from voice_manager import VoiceManager
 from voice_settings_dialog import VoiceSettingsDialog
@@ -70,6 +72,35 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.username = username
         self.network_type = network_type
         self.api_service = api_service
+
+        # ===== 文件日志 =====
+        # 日志写入 <程序目录>/log/app_YYYY-MM-DD.log
+        # 开发：项目目录下的 log/；打包：exe 同目录下的 log/
+        self.log_file_path = init_logging()
+        install_excepthook()
+        print(f"日志文件: {self.log_file_path}")
+
+        # 图标资源自检：不仅检查文件存在，还真实解码一次，
+        # 确认打包后 Qt 图片/GIF 插件可用，避免"图标变成颜色块"却无从排查。
+        from PyQt5.QtGui import QMovie as _QMovie, QPixmap as _QPixmap
+        _icon_dir = None
+        _icon_problems = []
+        for _name in LEDWidget.STATUS_IMAGES.values():
+            _path = LEDWidget.get_image_path(_name)
+            if not _path:
+                _icon_problems.append(_name + "(文件缺失)")
+                continue
+            _icon_dir = _icon_dir or os.path.dirname(_path)
+            if _name.lower().endswith(".gif"):
+                _movie = _QMovie(_path)
+                if not _movie.isValid():
+                    _icon_problems.append(_name + "(GIF解码失败)")
+                _movie.deleteLater()
+            elif _QPixmap(_path).isNull():
+                _icon_problems.append(_name + "(图片解码失败)")
+        write_log("[资源自检] LED 图标目录: %s | 问题: %s" % (
+            _icon_dir or "未找到",
+            ", ".join(_icon_problems) if _icon_problems else "无，全部可正常解码"))
 
         # 获取屏幕尺寸
         screen = QApplication.primaryScreen()
@@ -101,7 +132,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             layout = frame.layout()
 
         # 创建新的MQTT控件
-        self.mqtt_widget = MQTTControlWidget(api_service)
+        self.mqtt_widget = MQTTControlWidget(self.get_api_service)
         # 连接按钮信号
         self.mqtt_btn.clicked.connect(self.show_mqtt_widget)
 
@@ -144,7 +175,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.webView.loadFinished.connect(self.on_load_finished)
 
         # 初始化配置管理器
-        self.config_mgr = ConfigManager(app_name="MyMapApp")
+        self.config_mgr = ConfigManager()
 
         #控制河段必要参数定义
         self.network=self.config_mgr.get("InternetType")
@@ -152,7 +183,9 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.reachCode = self.config_mgr.get("reachCode")
 
         # 创建管理器实例
-        self.db_manager = SQLiteTableManager("test.db")
+        # 数据库固定放在"程序目录"：开发时为项目目录，打包后为 exe 所在目录，
+        # 不依赖当前工作目录，也不写入打包临时目录（sys._MEIPASS）。
+        self.db_manager = SQLiteTableManager(data_path(DB_FILENAME))
         self.db_manager.connect()
 
 
@@ -205,8 +238,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.water_spin.valueChanged.connect(self.on_water_changed)
 
         # 从配置文件加载水位
-        water_level = self.config_mgr.get('waterLevel', default=3.0)
-        self.water_spin.setValue(water_level)
+        self.water_level = self.config_mgr.get('waterLevel', default=3.0)
+        self.water_spin.setValue(self.water_level)
         # ========== 天气设置 ==========
         # 从配置文件读取天气列表
         self.weather_list = self.config_mgr.get('weather_list',
@@ -248,8 +281,8 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.water_spin.setFont(font)
 
         # 加载保存的天气
-        weather = self.config_mgr.get('weather', default='晴')
-        self.set_current_weather(weather)
+        self.weather = self.config_mgr.get('weather', default='晴')
+        self.set_current_weather(self.weather)
 
         # 点击事件
         self.weather_label.mousePressEvent = self.on_weather_clicked
@@ -278,10 +311,24 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         #初始化后选择combox
         river = self.db_manager.search_records("Reaches", {"ReachCode": self.reachCode})
-        # 使用 split() 分割字符串
-        longitude, latitude = river[0].get("CenterP").split(',')
-        self.comboBox.setCurrentText("0")
-        self.comboBox.setCurrentText(river[0].get("ReachName"))
+        if river:
+            # 解析中心点坐标（数据缺失时不再抛异常）
+            center_point = river[0].get("CenterP") or ""
+            parts = center_point.split(',')
+            if len(parts) == 2:
+                longitude, latitude = parts
+                print(f"河段中心点: 经度={longitude}, 纬度={latitude}")
+            else:
+                print(f"⚠ 河段 {self.reachCode} 的中心点坐标无效: {center_point!r}")
+            self.comboBox.setCurrentText("0")
+            self.comboBox.setCurrentText(river[0].get("ReachName"))
+        else:
+            # 数据库缺少参考数据（例如首次运行且 test.db 为空库）
+            self.log_message(
+                f"⚠ 未在 Reaches 表中找到 ReachCode={self.reachCode} 的河段记录，"
+                f"请检查程序目录下的 {DB_FILENAME} 是否为完整数据库"
+            )
+            print(f"⚠ 未找到河段记录 ReachCode={self.reachCode}")
 
         # 当前需要揭示信号的船舶信息
         self.pending_signal_mmsi=None
@@ -303,10 +350,130 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         self.shift_btn.clicked.connect(self.show_shift_dialog)
 
-        # 是否值班
+        # 是否值班,值班人
         self.isDuty=False
+        self.duty_person=''
+        self.reach_work= self.config_mgr.get('work_status', default='收班')
+        self.label_workperson.setText(f"当前值班：")
+        self.label_signal.setText("当前信号：关闭")
 
-    def get_api_service(self):
+        # 根据保存的状态设置选中
+        if self.reach_work == '开班':
+            self.radioButton_work.setChecked(True)
+        else:
+            self.radioButton_notwork.setChecked(True)
+
+        # 连接信号
+        self.radioButton_work.toggled.connect(self.on_work_status_changed)
+        # self.radioButton_notwork.toggled.connect(self.on_work_status_changed)
+
+    def on_work_status_changed(self):
+        """开班/收班状态切换"""
+        # 确定当前状态
+        if self.radioButton_work.isChecked():
+            self.reach_work = '开班'
+
+        elif self.radioButton_notwork.isChecked():
+            self.reach_work = '收班'
+
+        else:
+            return
+
+        # 保存到配置文件
+        self.config_mgr.set('work_status', value=self.reach_work)
+        self.config_mgr.save_config()
+
+        # 更新状态显示
+        self.update_work_status_display()
+
+        # 记录日志
+        self.log_message(f"值班状态已切换为: {self.reach_work}")
+
+        # 可选：语音播报
+        if hasattr(self, 'voice_manager'):
+            self.voice_manager.speak(f"当前{self.reach_work}", priority=1)
+
+        # 可选：调用API通知服务器
+        # self.notify_server_work_status(status)
+
+    def update_work_status_display(self):
+        """更新开班/收班状态显示"""
+        if self.radioButton_work.isChecked():
+            # 开班状态 - 绿色
+            self.radioButton_work.setStyleSheet("""
+                QRadioButton {
+                    font-size: 14px;
+                    font-weight: bold;
+                    spacing: 8px;
+                    padding: 5px 10px;
+                    color: #27ae60;
+                }
+                QRadioButton::indicator:checked {
+                    background-color: #27ae60;
+                    border: 2px solid #1e8449;
+                    border-radius: 9px;
+                }
+            """)
+            self.radioButton_notwork.setStyleSheet("""
+                QRadioButton {
+                    font-size: 14px;
+                    font-weight: bold;
+                    spacing: 8px;
+                    padding: 5px 10px;
+                    color: #7f8c8d;
+                }
+                QRadioButton::indicator:unchecked {
+                    background-color: #ecf0f1;
+                    border: 2px solid #bdc3c7;
+                    border-radius: 9px;
+                }
+            """)
+        else:
+            # 收班状态 - 橙色
+            self.radioButton_notwork.setStyleSheet("""
+                QRadioButton {
+                    font-size: 14px;
+                    font-weight: bold;
+                    spacing: 8px;
+                    padding: 5px 10px;
+                    color: #e67e22;
+                }
+                QRadioButton::indicator:checked {
+                    background-color: #e67e22;
+                    border: 2px solid #d35400;
+                    border-radius: 9px;
+                }
+            """)
+            self.radioButton_work.setStyleSheet("""
+                QRadioButton {
+                    font-size: 14px;
+                    font-weight: bold;
+                    spacing: 8px;
+                    padding: 5px 10px;
+                    color: #7f8c8d;
+                }
+                QRadioButton::indicator:unchecked {
+                    background-color: #ecf0f1;
+                    border: 2px solid #bdc3c7;
+                    border-radius: 9px;
+                }
+            """)
+
+    def get_work_status(self) -> str:
+        """获取当前开班状态"""
+        if self.radioButton_work.isChecked():
+            return 'work'
+        else:
+            return 'notwork'
+
+    def get_work_status_text(self) -> str:
+        """获取当前开班状态文本"""
+        if self.radioButton_work.isChecked():
+            return '开班'
+        else:
+            return '收班'
+
+    def get_api_service(self) -> APIService:
         return self.api_service
 
 
@@ -320,7 +487,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             return
 
         dialog = ShiftDialog(
-            self.api_service,
+            self.get_api_service,
             self.config_mgr,
             reach_id,
             self
@@ -330,10 +497,12 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
 
 
-    def on_shift_success(self,isduty:bool ,new_session_id: str):
+    def on_shift_success(self,isduty:bool ,duty_person,new_session_id: str):
         """交接班成功回调"""
-        self.log_message(f"交接班成功，新 SessionID: {new_session_id}")
+        self.log_message(f"交接班成功{duty_person}，新 SessionID: {new_session_id}")
         self.isDuty = isduty
+        self.duty_person = duty_person
+        self.label_workperson.setText(f"当前值班：{duty_person}")
         # 更新 APIService 的 session_id
         self.api_service.session_id = new_session_id
 
@@ -341,6 +510,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         """水位变化时保存到配置文件"""
         self.config_mgr.set('waterLevel', value=value)
         self.config_mgr.save_config()
+        self.water_level=value
         self.log_message(f"水位已设置为: {value:.1f} 米")
 
     def set_current_weather(self, weather_text):
@@ -368,13 +538,13 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         # 切换到下一个天气
         self.current_weather_index = (self.current_weather_index + 1) % len(self.weather_list)
-        weather = self.weather_list[self.current_weather_index]
+        self.weather = self.weather_list[self.current_weather_index]
 
         # 更新显示
-        self.set_current_weather(weather)
+        self.set_current_weather(self.weather)
 
         # 记录日志
-        self.log_message(f"天气已切换为: {weather}")
+        self.log_message(f"天气已切换为: {self.weather}")
 
     def init_signal_buttons(self):
         """初始化信号控制按钮"""
@@ -589,6 +759,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         """用户确认揭示信号"""
         if self.pending_signal_ship and self.pending_signal_type:
             self.log_message(f"✅ 用户确认揭示信号: {self.pending_signal_ship} -> {self.pending_signal_type}")
+            self.label_signal.setText(f"当前信号：{self.pending_signal_type}")
 
             if signal == self.current_signal:
                 #要揭示的信号等于当前信号，记录补充时间
@@ -633,7 +804,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         """倒计时结束"""
         print(f"⏰ 倒计时结束，自动确认揭示信号: {self.pending_signal_ship}")
         # 自动确认
-        self.on_signal_confirmed(self.pending_signal_mmsi)
+        self.on_signal_confirmed(self.pending_signal_mmsi,self.pending_signal_type)
 
     def on_dialog_finished(self):
         """对话框关闭时的处理"""
@@ -891,7 +1062,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             mmsi: 船舶MMSI
             name: 船名
         """
-        dialog = PassageRecordEditDialog(mmsi,name, self.passage_record_manager, self)
+        dialog = PassageRecordEditDialog(mmsi,name,self.current_reach, self.passage_record_manager, self)
         dialog.record_saved.connect(self.on_passage_record_saved)
         dialog.exec_()
 
@@ -908,12 +1079,6 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
         # 立即更新一次
         self.update_time_display()
-
-    def clear_log(self):
-        """清空日志"""
-        self.plainTextEdit.clear()
-        self.current_log_lines = 0
-        print("日志已清空")
 
     # 日志控件
     def setup_log_widget(self):
@@ -954,6 +1119,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         # 格式化消息
         log_line = f"[{time_str}] {message}\n"
 
+        # 同步写入日志文件（<程序目录>/log/app_YYYY-MM-DD.log）
+        # 先落盘再更新界面，保证界面刷新异常时日志不丢
+        write_log(log_line)
+
         # 获取当前文档
         doc = self.plainTextEdit.document()
 
@@ -981,10 +1150,10 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         self.plainTextEdit.moveCursor(QTextCursor.Start)
 
     def clear_log(self):
-        """清空日志"""
+        """清空界面日志（文件日志不受影响，仍按天追加）"""
         self.plainTextEdit.clear()
         self.current_log_lines = 0
-        self.log_message("日志已清空")
+        self.log_message("日志界面已清空，文件日志继续记录")
 
     def show_passage_records(self):
         """显示通行记录管理界面"""
@@ -1007,14 +1176,14 @@ class MainWindow(QMainWindow, Ui_MainWindow):
         """记录保存后的处理"""
         print(f"记录已保存: {record}")
 
-    # 在更新船舶位置时调用
-    def update_ship_position(self, ship_info, position_info):
-        """更新船舶位置时更新通行记录"""
-        self.passage_record_manager.update_from_ship_manager(
-            ship_info,
-            in_reveal_area=position_info.get('in_up_reveal_area') or position_info.get('in_down_reveal_area'),
-            in_control_area=position_info.get('in_control_area', False)
-        )
+    # # 在更新船舶位置时调用
+    # def update_ship_position(self, ship_info, position_info):
+    #     """更新船舶位置时更新通行记录"""
+    #     self.passage_record_manager.update_from_ship_manager(
+    #         ship_info,
+    #         in_reveal_area=position_info.get('in_up_reveal_area') or position_info.get('in_down_reveal_area'),
+    #         in_control_area=position_info.get('in_control_area', False)
+    #     )
 
     def update_time_display(self):
         """更新时间显示"""
@@ -1049,11 +1218,14 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     def loadMap(self):
         """加载HTML地图文件"""
 
-        # 方法1：添加调试信息，确认路径是否正确
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        html_path = os.path.join(current_dir, 'map.html')
+        # 只读资源定位：打包后优先取解包目录，源码运行取项目目录，最后兜底 exe 同目录
+        candidates = [
+            resource_path('map.html'),
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), 'map.html'),
+            os.path.join(executable_dir(), 'map.html'),
+        ]
+        html_path = next((p for p in candidates if os.path.exists(p)), candidates[0])
 
-        print(f"当前目录: {current_dir}")
         print(f"HTML路径: {html_path}")
         print(f"文件是否存在: {os.path.exists(html_path)}")
 
@@ -1163,13 +1335,13 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
 
             #初始化mqtt账号密码
-            users = self.api.getMqttAdr()
+            users = self.api_service.getMqttAdr()
             if users:
                self.db_manager.update_by_single_condition('Internet',users[0],'netChoice','内网')
                self.db_manager.update_by_single_condition('Internet', users[1], 'netChoice', '外网')
             network=self.config_mgr.get('InternetType')
             #初始化河段信息
-            reaches=self.api.getAllReaches()
+            reaches=self.api_service.getAllReaches()
             raechCodeList=[]
             if reaches and reaches[0]:
                 self.db_manager.delete_all("Reaches")
@@ -1178,7 +1350,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                     self.db_manager.insert_record("Reaches", reach)
 
             #初始化围栏信息
-            FenceInfoAll = self.api.getFencesAll()
+            FenceInfoAll = self.api_service.getFencesAll()
             print(FenceInfoAll)
             if FenceInfoAll and FenceInfoAll[0]:
                 self.db_manager.delete_all("Fence")
@@ -1208,7 +1380,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
             ##初始化LED信息
             for reachCode in raechCodeList:
-                ledInfoAll=self.api.getLedInfoAll(reachCode)
+                ledInfoAll=self.api_service.getLedInfoAll(reachCode)
                 if ledInfoAll and ledInfoAll[0]:
                     self.db_manager.delete_by_conditions('LedInfo',{"reachCode":reachCode})
                     for ledInfo in ledInfoAll:
@@ -1223,7 +1395,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
             #初始化LORA信息
             for reachCode in raechCodeList:
-                loraInfoAll=self.api.getLoraInforList(reachCode)
+                loraInfoAll=self.api_service.getLoraInforList(reachCode)
                 if loraInfoAll and loraInfoAll[0]:
                     self.db_manager.delete_by_conditions('LoraInfo', {"reachCode": reachCode})
                     for loraInfo in loraInfoAll:
@@ -1238,7 +1410,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
             #初始化主题信息
             for reachCode in raechCodeList:
-                topicInfoAll = self.api.getReachTopics(reachCode)
+                topicInfoAll = self.api_service.getReachTopics(reachCode)
                 if topicInfoAll and topicInfoAll[0]:
                     self.db_manager.delete_by_conditions('topic', {"reachCode": reachCode,"network":network})
                     for topicInfo in topicInfoAll:
@@ -1449,7 +1621,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             self.mqtt_widget.disconnect_mqtt()
 
             # 创建新的MQTT控件
-            self.mqtt_widget = MQTTControlWidget(api_service)
+            self.mqtt_widget = MQTTControlWidget(self.get_api_service)
             # 设置窗口关闭事件（重写closeEvent，让关闭变成隐藏）
             self.mqtt_widget.setAttribute(Qt.WA_DeleteOnClose, False)  # 关闭时不删除对象
             self.mqtt_widget.setWindowFlags(self.mqtt_widget.windowFlags() | Qt.Window)  # 确保是独立窗口
@@ -1457,7 +1629,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
             # 5. 设置新的 ShipManager
             from ship_manager import ShipManager
             self.mqtt_widget.ship_manager = ShipManager(
-                self.api,
+                self.get_api_service,
                 self.mileage_manager,
                 self.current_reach,
                 self.queue_manager
@@ -2170,7 +2342,16 @@ class MainWindow(QMainWindow, Ui_MainWindow):
                 'cross_up_whistle': crossing_result.get('cross_up_whistle', False) if crossing_result else False,
                 'cross_down_whistle': crossing_result.get('cross_down_whistle', False) if crossing_result else False,
                 'cross_up_bound': crossing_result.get('cross_up_bound', False) if crossing_result else False,
-                'cross_down_bound': crossing_result.get('cross_down_bound', False) if crossing_result else False
+                'cross_down_bound': crossing_result.get('cross_down_bound', False) if crossing_result else False,
+
+                #添加通行记录需要的另外一些信息
+                "weather":self.weather,
+                "water_level":self.water_level,
+                "duty_person":self.duty_person,
+                "reach_id":self.current_reach.reach_id,
+                "reach_code":self.current_reach.reach_code,
+                "reach_work":self.reach_work,
+
             }
 
             # 调用队列管理器更新状态
@@ -2191,34 +2372,40 @@ class MainWindow(QMainWindow, Ui_MainWindow):
 
 
 if __name__ == "__main__":
+    # 启动即打印路径诊断，便于现场确认 config.json / test.db 的实际位置
+    print(describe_paths())
+    # 在进入界面前就开启文件日志：登录阶段的网络错误、账号错误也能落盘，
+    # 否则窗口模式下这些信息只存在于不可见的 stdout 中。
+    init_logging()
+    install_excepthook()
     app = QApplication(sys.argv)
     app.setStyle('Fusion')
     app.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     app.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     # 在程序入口（创建 QApplication 后）添加：
     os.environ['QTWEBENGINE_REMOTE_DEBUGGING'] = '9222'
-    # # 创建登录对话框（不创建主窗口）
-    # login_dialog = LoginDialog()
-    # # 定义登录成功后的回调函数
-    # def on_login_success(api_service, username,network_type):
-    #     """登录成功后创建并显示主窗口"""
-    #
-    #     main_window = MainWindow(api_service, username,network_type)
-    #     main_window.show()
-    #     login_dialog.close()
-    #
-    #     # 连接登录成功信号
-    #
-    # # 先信号与槽连接，在展示对话框
-    # login_dialog.login_success.connect(on_login_success)
-    #
-    # # 显示登录对话框
-    # login_dialog.show()
+    # 创建登录对话框（不创建主窗口）
+    login_dialog = LoginDialog()
+    # 定义登录成功后的回调函数
+    def on_login_success(api_service, username,network_type):
+        """登录成功后创建并显示主窗口"""
 
-    api_service = APIService("http://isc.cqu.edu.cn:23456")
-    api_service.login("梁山","Cqhdj@2024")
-    main_window = MainWindow(api_service, "username")
-    main_window.show()
+        main_window = MainWindow(api_service, username,network_type)
+        main_window.show()
+        login_dialog.close()
+
+        # 连接登录成功信号
+
+    # 先信号与槽连接，在展示对话框
+    login_dialog.login_success.connect(on_login_success)
+
+    # 显示登录对话框
+    login_dialog.show()
+
+    # api_service = APIService("http://isc.cqu.edu.cn:23456")
+    # api_service.login("梁山","Cqhdj@2024")
+    # main_window = MainWindow(api_service, "username")
+    # main_window.show()
 
 
 

@@ -1,35 +1,72 @@
+import os
 import sqlite3
 from typing import Any, List, Dict, Optional, Tuple, Union
 from PyQt5.QtCore import QObject, pyqtSignal
 from datetime import datetime
 
-
+from app_paths import DB_FILENAME, data_path, seed_file
 
 
 class SQLiteTableManager(QObject):
-    """SQLite表格管理器 - 专门用于表格字段的增删改查操作"""
+    """SQLite表格管理器 - 专门用于表格字段的增删改查操作
+
+    数据库路径规则：
+      - 不传 db_path，或只传一个裸文件名（如 "test.db"）时，统一解析到
+        "程序所在目录"（开发=项目目录，打包=可执行文件所在目录），
+        因此不受当前工作目录影响；
+      - 传入绝对/带目录的相对路径时按原样使用（便于测试与多库场景）。
+    """
 
     # 信号定义
     operation_completed = pyqtSignal(str, bool)  # (操作类型, 是否成功)
     data_changed = pyqtSignal(str)  # 表名
     error_occurred = pyqtSignal(str)
 
-    def __init__(self, db_path: str = "app_data.db", parent=None):
+    def __init__(self, db_path: str = None, parent=None):
         super().__init__(parent)
-        self.db_path = db_path
+        self.db_path = self._resolve_db_path(db_path)
         self.connection = None
         self.cursor = None
         self.is_connected = False
 
+    @staticmethod
+    def _resolve_db_path(db_path: Optional[str]) -> str:
+        """把数据库路径解析为绝对路径（裸文件名落到程序目录）"""
+        if not db_path:
+            return data_path(DB_FILENAME)
+        # 只给了文件名，没有目录部分 -> 程序目录
+        if not os.path.isabs(db_path) and not os.path.dirname(db_path):
+            return data_path(db_path)
+        return os.path.abspath(db_path)
+
     # ========== 基础连接方法 ==========
     def connect(self) -> bool:
-        """连接到数据库"""
+        """连接到数据库（文件缺失时先尝试复制模板，再建核心表）"""
         try:
+            directory = os.path.dirname(self.db_path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+
+            is_new_file = not os.path.exists(self.db_path)
+            if is_new_file:
+                # 若随程序分发了 test.db / test.db.template，优先用它初始化
+                seed_file(os.path.basename(self.db_path), self.db_path)
+                is_new_file = not os.path.exists(self.db_path)
+
             self.connection = sqlite3.connect(self.db_path)
             self.connection.row_factory = sqlite3.Row
             self.cursor = self.connection.cursor()
             self.is_connected = True
             self.execute_query("PRAGMA foreign_keys = ON")
+
+            if is_new_file:
+                print(f"⚠ 未找到数据库文件，已新建空库: {self.db_path}")
+                try:
+                    from db_bootstrap import bootstrap_if_needed
+                    bootstrap_if_needed(self)
+                except Exception as e:
+                    print(f"[数据库] 初始化核心表失败: {e}")
+
             print(f"✓ 数据库连接成功: {self.db_path}")
             return True
         except sqlite3.Error as e:
@@ -385,8 +422,8 @@ class SQLiteTableManager(QObject):
 
 # ========== 使用示例 ==========
 if __name__ == "__main__":
-    # 创建管理器实例
-    db_manager = SQLiteTableManager("test.db")
+    # 创建管理器实例（不传参 -> 自动使用程序目录下的 test.db）
+    db_manager = SQLiteTableManager()
 
     # 连接到数据库
     if db_manager.connect():

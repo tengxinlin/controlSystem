@@ -206,6 +206,7 @@ class PassageRecordDialog(QDialog):
             # 更新记录
             self.record_manager.update_record(
                 record['mmsi'],
+                record['id'],
                 **updated_record
             )
             self.load_records()

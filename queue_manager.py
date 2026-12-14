@@ -36,6 +36,10 @@ class QueueManager(QObject):
         # 船舶过期时间（秒）
         self.ship_timeout = 300  # 5分钟
 
+    @property
+    def api_service(self):
+        """动态获取最新的 api_service（每次访问都调用函数）"""
+        return self.get_api_service()
 
     def update_ship_queue_status(self, mmsi: str, ship_info: dict,
                                  in_up_calc: bool, in_down_calc: bool,
@@ -160,7 +164,7 @@ class QueueManager(QObject):
             # ----- 8. 下水出漕（跨越下界限标）-----
             if direction == 'down' and ship_info.get('cross_down_bound', False):
                 exit_time = time.time()
-                self._update_passage_record_exit_time(mmsi, exit_time)
+                record_id=self._update_passage_record_exit_time(mmsi, exit_time)
                 print(
                     f"🚪 船舶 {ship_info.get('name', mmsi)} 出漕时间: {datetime.fromtimestamp(exit_time).strftime('%Y-%m-%d %H:%M:%S')}")
 
@@ -232,8 +236,10 @@ class QueueManager(QObject):
             for rec in active:
                 if rec.get('mmsi') == mmsi:
                     old = rec.get('remark', '')
-                    new = f"{old}；{remark}" if old else remark
-                    self.passage_record_manager.update_record(mmsi, remark=new)
+                    id=rec.get('id')
+                    if old.find(remark) != -1:
+                        new = f"{old}；{remark}" if old else remark
+                        self.passage_record_manager.update_record(mmsi,id, remark=new)
                     break
 
     def _is_in_tolerance_zone(self, mmsi: str, ship_info: dict, bound_type: str, side: str) -> bool:
@@ -289,50 +295,52 @@ class QueueManager(QObject):
 
     def _upload_passage_record_to_server(self, mmsi: str):
         """上传通行记录到服务器"""
-        if hasattr(self, 'passage_record_manager') and self.passage_record_manager:
-            records = self.passage_record_manager.get_records_by_mmsi(mmsi)
-            if records:
-                record = records[0]  # 最新的一条
-                #获取到的数据库的字段与上传到web段的字段名字不一样，需要变换
-                dict={}
-                dict["id"]=record['oracleID']
-                dict["weather"]=record['weather']
-                dict["reachId"]=record['reachId']
-                dict['shipMmsi'] = mmsi
-                dict["shipName"]=record['name']
-                dict["tugboatNumber"]=record['tug_count']
-                dict["shipUpOrDown"]= 0 if record['direction']=="up" else 1
-                ts=record.get("creat_time",0)
-                dict["operatTime"] = datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
-                ts=record.get("forecast_time",0)
-                dict["noticeTime"]=datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
-                ts=record.get("supplement_time",0)
-                dict["supplementTime"]=datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
-                ts=record.get("start_hang_time",0)
-                dict["suspendTime"]=datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
-                ts=record.get("half_pole_time",0)
-                dict["halfTime"]=datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
-                ts=record.get("enter_channel_time",0)
-                dict["slotTime"]=datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
-                ts=record.get("exit_channel_time",0)
-                dict["outTime"]=datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
-                dict["goods"]=record['cargo']
-                dict["tonnage"]=record['actual_load']
-                dict['maxTonnage']=record['rated_load']
-                dict["maxDraught"]=record['draught']
-                dict["waterLevel"]=record['water_level']
-                dict["attendant"]=record['duty_person']
-                dict["remarks"]=record['remarks']
-                dict["reachWork"]=0 if record['reach_work']== "收班" else 1
-                dict["reachCode"]=record['reach_code']
+        try:
+            if hasattr(self, 'passage_record_manager') and self.passage_record_manager:
+                records = self.passage_record_manager.get_records_by_mmsi(mmsi)
+                if records:
+                    record = records[0]  # 最新的一条
+                    # 获取到的数据库的字段与上传到web段的字段名字不一样，需要变换
+                    dict = {}
+                    dict["id"] = record['oracleID']
+                    dict["weather"] = record['weather']
+                    dict["reachId"] = record['reachId']
+                    dict['shipMmsi'] = mmsi
+                    dict["shipName"] = record['name']
+                    dict["tugboatNumber"] = record['tug_count']
+                    dict["shipUpOrDown"] = 0 if record['direction'] == "up" else 1
+                    ts = record.get("creat_time", 0)
+                    dict["operatTime"] = datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
+                    ts = record.get("forecast_time", 0)
+                    dict["noticeTime"] = datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
+                    ts = record.get("supplement_time", 0)
+                    dict["supplementTime"] = datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
+                    ts = record.get("start_hang_time", 0)
+                    dict["suspendTime"] = datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
+                    ts = record.get("half_pole_time", 0)
+                    dict["halfTime"] = datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
+                    ts = record.get("enter_channel_time", 0)
+                    dict["slotTime"] = datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
+                    ts = record.get("exit_channel_time", 0)
+                    dict["outTime"] = datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S') if ts else ""
+                    dict["goods"] = record['cargo']
+                    dict["tonnage"] = record['actual_load']
+                    dict['maxTonnage'] = record['rated_load']
+                    dict["maxDraught"] = record['draught']
+                    dict["waterLevel"] = record['water_level']
+                    dict["attendant"] = record['duty_person']
+                    dict["remarks"] = record['remarks']
+                    dict["reachWork"] = 0 if record['reach_work'] == "收班" else 1
+                    dict["reachCode"] = record['reach_code']
 
-                print(f"构造的上传web的字典{dict}")
+                    print(f"构造的上传web的字典{dict}")
 
-                # 调用你的 API 上传方法
-                self.get_api_service.upload_record(dict)
+                    # 调用你的 API 上传方法
+                    self.api_service.SetShipPassRecord(dict)
 
-                self.log_current_message(f"📤 上传船舶 {mmsi} 通行记录到服务器: {record}   {dict}")
-                # 示例: self.api.upload_passage(record)
+                    self.log_current_message(f"📤 上传船舶 {mmsi} 通行记录到服务器: {record}   {dict}")
+        except Exception as e:
+            print(f"<UNK>: {e}")
 
 
     def update_ship_in_pending(self, mmsi: str, updates: dict) -> bool:
@@ -415,8 +423,10 @@ class QueueManager(QObject):
             for record in active_records:
                 if record.get('mmsi') == mmsi:
                     # 更新进漕时间
+                    id = record.get('id')
                     self.passage_record_manager.update_record(
                         mmsi,
+                        id,
                         enter_channel_time=int(enter_time)
                     )
                     print(f"📝 更新通行记录进漕时间: {record.get('name', mmsi)}")
@@ -441,9 +451,11 @@ class QueueManager(QObject):
             active_records = self.passage_record_manager.get_active_records()
             for record in active_records:
                 if record.get('mmsi') == mmsi:
+                    id=record.get('id')
                     # 更新进漕时间
                     self.passage_record_manager.update_record(
                         mmsi,
+                        id,
                         forecast_time=int(notice_time)
                     )
                     print(f"📝 更新通行记录预告时间: {record.get('name', mmsi)}")
@@ -453,7 +465,7 @@ class QueueManager(QObject):
             print(f"更新通行记录进漕时间失败: {e}")
     def _update_passage_record_exit_time(self, mmsi: str, exit_time: float):
         """
-        更新通行记录的出漕时间，并完成记录
+        更新通行记录的出漕时间，并完成记录,返回记录id
 
         Args:
             mmsi: 船舶MMSI
@@ -461,19 +473,23 @@ class QueueManager(QObject):
         """
         try:
             if not hasattr(self, 'passage_record_manager') or not self.passage_record_manager:
-                return
+                return None
 
             # 获取船舶的活跃通行记录
             active_records = self.passage_record_manager.get_active_records()
             for record in active_records:
                 if record.get('mmsi') == mmsi:
+                    id=record.get('id')
                     # 更新出漕时间并完成记录
                     self.passage_record_manager.record_exit_channel(mmsi, int(exit_time))
-                    print(f"📝 更新通行记录出漕时间: {record.get('name', mmsi)}")
-                    break
+                    self.log_current_message(f"📝 更新通行记录出漕时间: {record.get('name', mmsi)}")
+                    return id
+                return None
+            return None
 
         except Exception as e:
             print(f"更新通行记录出漕时间失败: {e}")
+            return None
 
     def _create_passage_record_if_not_exists(self, mmsi: str, ship_info: dict):
         """
@@ -510,12 +526,13 @@ class QueueManager(QObject):
                     print(f"⚠️ 无法确定船舶 {name} ({mmsi}) 的方向，跳过创建通行记录")
                     return
 
+                ship_info["direction"] = direction
+
                 # 创建通行记录
                 if hasattr(self, 'passage_record_manager') and self.passage_record_manager:
                     record = self.passage_record_manager.create_record(
-                        mmsi=mmsi,
-                        name=name,
-                        direction=direction
+                        mmsi,
+                        ship_info,
                     )
                     if record:
                         print(f"📝 创建通行记录: {name} ({mmsi}) - {direction}")

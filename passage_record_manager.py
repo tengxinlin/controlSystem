@@ -3,6 +3,8 @@ from typing import Dict, List, Optional
 import time
 from datetime import datetime, timedelta
 from PyQt5.QtCore import QObject, pyqtSignal
+from numpy.core.records import record
+
 from command_record_db import CommandRecordDB
 from ship_passage_record import ShipPassageRecord
 
@@ -30,6 +32,7 @@ class PassageRecordManager(QObject):
         self._active_cache: Dict[str, dict] = {}
         self._load_active_cache()
 
+
     def _load_active_cache(self):
         """加载活跃记录到缓存"""
         active_records = self.db.get_active_records()
@@ -38,19 +41,21 @@ class PassageRecordManager(QObject):
                 self._active_cache[record['mmsi']] = record
         print(f"加载了 {len(self._active_cache)} 条活跃记录到缓存")
 
-    def create_record(self, mmsi: str, name: str, direction: str,reach_code:str) -> Optional[Dict]:
+    def create_record(self,mmsi:str, ship_info:dict) -> Optional[Dict]:
         """
         创建新的通行记录（船舶进入揭示区时调用）
 
         Args:
-            mmsi: 船舶MMSI
-            name: 船舶名称
-            direction: 方向 ('up' 或 'down')
-            reach_code: 控制河段
+            mmsi:MMSI<UNK>
+            ship_info: 船舶记录字典
 
         Returns:
             创建的记录字典
         """
+        mmsi=ship_info['mmsi']
+        reach_code=ship_info['reach_code']
+        name=ship_info['name']
+        direction=ship_info['direction']
         # 检查是否已有活跃记录
         existing = self.db.get_active_by_mmsi(mmsi,reach_code)
         if existing:
@@ -58,7 +63,7 @@ class PassageRecordManager(QObject):
             current_time = int(time.time())
             forecast_time = existing.get('forecast_time', 0)
             if current_time - forecast_time > self.active_timeout_hours * 3600:
-                # 超时，删除旧记录
+                # 超时，删除旧记录,创建新纪录
                 self.db.delete_by_mmsi(mmsi)
                 if mmsi in self._active_cache:
                     del self._active_cache[mmsi]
@@ -66,16 +71,14 @@ class PassageRecordManager(QObject):
                 print(f"船舶 {name} ({mmsi}) 已有活跃记录，不重复创建")
                 return existing
 
+
         # 创建新记录
         current_time = int(time.time())
-        record = {
-            'mmsi': mmsi,
-            'name': name,
-            'direction': direction,
-            'create_time': current_time,
-            'last_update': current_time,
-            'is_active': 1
-        }
+        record= {'create_time': current_time, 'last_update': current_time, 'is_active': 1,
+                 "mmsi":mmsi,"name":name,"direction":direction,"reach_code":reach_code,"weather":ship_info["weather"],
+                 "water_level":ship_info["water_level"],"duty_person":ship_info["duty_person"],"reachId":ship_info["reach_id"],
+                 "reach_work":ship_info["reach_work"],
+                 }
 
         record_id = self.db.insert(record)
         if record_id > 0:
@@ -87,16 +90,17 @@ class PassageRecordManager(QObject):
 
         return None
 
-    def update_record(self, mmsi: str, **kwargs) -> bool:
+    def update_record(self, mmsi: str, record_id: int, **kwargs) -> bool:
         """
-        更新通行记录
+        更新通行记录，根据MMSI和数据库Id
 
         Args:
             mmsi: 船舶MMSI
+            record_id: 数据库ID
             **kwargs: 要更新的字段
         """
         # 更新数据库
-        success = self.db.update_by_mmsi(mmsi, kwargs)
+        success = self.db.update_by_id(record_id, kwargs)
 
         if success:
             # 更新缓存
@@ -115,7 +119,9 @@ class PassageRecordManager(QObject):
             time_value: 时间戳，默认当前时间
         """
         enter_time = time_value or int(time.time())
-        return self.update_record(mmsi, enter_channel_time=enter_time)
+        record= self._active_cache[mmsi]
+        id = record['id']
+        return self.update_record(mmsi, id,enter_channel_time=enter_time)
 
     def record_signal_channel(self, mmsi: str, type:int,time_value: int = None) -> bool:
         """
@@ -127,12 +133,14 @@ class PassageRecordManager(QObject):
             time_value: 时间戳，默认当前时间
         """
         start_hang_time = time_value or int(time.time())
+        record = self._active_cache[mmsi]
+        id = record['id']
         if type == 1:
-            return self.update_record(mmsi, start_hang_time=start_hang_time)
+            return self.update_record(mmsi,id, start_hang_time=start_hang_time)
         elif type == 2:
-            return self.update_record(mmsi, supplement_time=start_hang_time)
+            return self.update_record(mmsi,id, supplement_time=start_hang_time)
         else:
-            return self.update_record(mmsi, half_pole_time=start_hang_time)
+            return self.update_record(mmsi,id, half_pole_time=start_hang_time)
 
 
 
@@ -146,8 +154,10 @@ class PassageRecordManager(QObject):
         """
         exit_time = time_value or int(time.time())
 
+        record = self._active_cache[mmsi]
+        id = record['id']
         # 完成记录
-        success = self.db.complete_record(mmsi, exit_time)
+        success = self.db.complete_record(id, exit_time)
 
         if success:
             # 从缓存中移除
@@ -247,41 +257,6 @@ class PassageRecordManager(QObject):
         return total_cleaned
 
 
-    def update_from_ship_manager(self, ship_info: dict,
-                                 in_reveal_area: bool,
-                                 in_control_area: bool):
-        """
-        根据船舶状态更新通行记录
-
-        Args:
-            ship_info: 船舶信息
-            in_reveal_area: 是否在揭示区
-            in_control_area: 是否在控制河段
-        """
-        mmsi = ship_info.get('MMSI')
-        name = ship_info.get('name', '')
-        direction = ship_info.get('direction', 'unknown')
-
-        if in_reveal_area and direction in ['up', 'down']:
-            # 在揭示区内，创建或更新记录
-            if mmsi not in self._active_cache:
-                self.create_record(mmsi, name, direction)
-            else:
-                # 更新船舶名称
-                record = self._active_cache[mmsi]
-                if record.get('name') != name:
-                    self.update_record(mmsi, name=name)
-
-        elif mmsi in self._active_cache:
-            record = self._active_cache[mmsi]
-
-            if in_control_area and record.get('enter_channel_time', 0) == 0:
-                # 进入控制河段，记录进漕时间
-                self.record_enter_channel(mmsi)
-
-            elif not in_reveal_area and record.get('exit_channel_time', 0) == 0:
-                # 离开揭示区且未出漕，完成记录
-                self.record_exit_channel(mmsi)
 
     def get_statistics(self, date_str: str = None) -> Dict:
         """获取统计信息"""

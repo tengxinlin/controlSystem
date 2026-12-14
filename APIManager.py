@@ -763,7 +763,7 @@ class APIService:
 
 # ========== 使用示例 ==========
 if __name__ == "__main__":
-    api=APIService("http://isc.cqu.edu.cn:23456")
+    api=APIService("http://127.0.0.1:8000")
     arr=api.login("梁山", "Cqhdj@2024")
     print(arr)
     print(api.get_session_id())

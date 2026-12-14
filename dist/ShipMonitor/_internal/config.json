@@ -1,0 +1,60 @@
+{
+    "map": {
+        "center": [
+            29.58,
+            106.65
+        ],
+        "zoom": 14
+    },
+    "window": {
+        "width": 1024,
+        "height": 768,
+        "maximized": false
+    },
+    "other_settings": {
+        "theme": "light"
+    },
+    "network": {
+        "internal": {
+            "ip": "http://172.18.17.149:2504",
+            "name": "内网"
+        },
+        "external": {
+            "ip": "http://isc.cqu.edu.cn:2504",
+            "name": "外网"
+        }
+    },
+    "controlRiverName": "黄草峡",
+    "reachCode": 38,
+    "InternetType": "外网",
+    "shipDataSource": "ais",
+    "aisTimeliness": 5,
+    "waterLevel": 3.0,
+    "weather": "晴",
+    "weather_list": [
+        "晴",
+        "阴",
+        "雨",
+        "霾",
+        "雾",
+        "多云",
+        "雪",
+        "大风"
+    ],
+    "weather_icons": {
+        "晴": "☀️",
+        "阴": "☁️",
+        "雨": "🌧️",
+        "霾": "🌫️",
+        "雾": "🌫️",
+        "多云": "⛅",
+        "雪": "❄️",
+        "大风": "💨"
+    },
+    "work_status": "开班",
+    "login": {
+        "remember_password": true,
+        "last_username": "梁山",
+        "last_password": "Cqhdj@2024"
+    }
+}

@@ -24,7 +24,7 @@ class CommandRecordDB:
         "duty_person": "TEXT",
         "weather": "TEXT",
         "pushing_status": "TEXT",
-        "remark": "TEXT",
+        "remarks": "TEXT",
         "forecast_time": "INTEGER DEFAULT 0",  # 预告时间戳
         "supplement_time": "INTEGER DEFAULT 0",  # 补充时间戳
         "start_hang_time": "INTEGER DEFAULT 0",  # 起挂时间戳
@@ -70,7 +70,7 @@ class CommandRecordDB:
 
         return self.db.insert_record(self.TABLE_NAME, record)
 
-    def update(self, record_id: int, updates: Dict) -> bool:
+    def update_by_id(self, record_id: int, updates: Dict) -> bool:
         """
         更新记录
 
@@ -91,12 +91,14 @@ class CommandRecordDB:
             record_id
         )
 
-    def update_by_mmsi(self, mmsi: str, updates: Dict) -> bool:
+    def update_by_mmsi(self, mmsi: str, reach_code:str,updates: Dict) -> bool:
         """
         根据MMSI更新记录
+        为了防止一艘船舶可能会出现两次通行船舶记录，不用mmsi来更新船舶记录了。
 
         Args:
             mmsi: 船舶MMSI
+            reach_code:控制河段
             updates: 要更新的字段字典
         """
         updates['last_update'] = int(time.time())
@@ -113,7 +115,7 @@ class CommandRecordDB:
 
         Args:
             mmsi: 船舶MMSI
-        reach_code: 控制河段
+            reach_code: 控制河段
         Returns:
             Dict: 记录字典，如果没有返回None
 
@@ -171,12 +173,12 @@ class CommandRecordDB:
         """获取指定船舶的所有记录"""
         return self.db.search_records(self.TABLE_NAME, {'mmsi': mmsi})
 
-    def complete_record(self, mmsi: str, exit_time: int = None) -> bool:
+    def complete_record(self, id: int, exit_time: int = None) -> bool:
         """
         完成记录（设置出漕时间和is_active=0）
 
         Args:
-            mmsi: 船舶MMSI
+            id: 船舶记录id
             exit_time: 出漕时间戳，默认当前时间
         """
         updates = {
@@ -184,7 +186,7 @@ class CommandRecordDB:
             'is_active': 0,
             'last_update': int(time.time())
         }
-        return self.update_by_mmsi(mmsi, updates)
+        return self.update_by_id(id, updates)
 
     def delete_record(self, record_id: int) -> bool:
         """删除记录"""

@@ -194,7 +194,7 @@ class MQTTManager(QObject):
             self._reconnecting = True
 
             # 自动重连（避免重复触发）
-            if self.auto_reconnect and not self.reconnecting and self.reconnect_attempts < self.max_reconnect_attempts:
+            if self.auto_reconnect and not self._reconnecting and self.reconnect_attempts < self.max_reconnect_attempts:
                 self._reconnecting = True
                 self.reconnect_attempts += 1
                 self.signals.log_message.emit(f"尝试重连 ({self.reconnect_attempts}/{self.max_reconnect_attempts})...")

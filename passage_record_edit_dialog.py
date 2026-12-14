@@ -13,7 +13,7 @@ class PassageRecordEditDialog(QDialog):
     # 信号
     record_saved = pyqtSignal(dict)  # 保存/新增成功时发射
 
-    def __init__(self, mmsi: str, name: str, record_manager, parent=None):
+    def __init__(self, mmsi: str, name: str, record_manager,current_reach, parent=None):
         """
         初始化编辑对话框
 
@@ -21,6 +21,7 @@ class PassageRecordEditDialog(QDialog):
             mmsi: 船舶MMSI
             name: 船舶名称
             record_manager: 通行记录管理器
+            current_reach: 控制河段信息
             parent: 父窗口
         """
         super().__init__(parent)
@@ -28,6 +29,13 @@ class PassageRecordEditDialog(QDialog):
         self.ship_name = name
         self.record_manager = record_manager
         self.existing_record = None  # 已有的活跃记录
+        self.current_reach=current_reach
+        # reach = ControlReach(
+        #     reach_name=row['ReachName'],
+        #     reach_code=row['ReachCode'],
+        #     center_point=center_point,
+        #     reach_id=row["ReachId"]
+        # )
 
         # 检查是否有进行中的记录
         self.check_existing_record()
@@ -308,29 +316,24 @@ class PassageRecordEditDialog(QDialog):
         """获取界面数据"""
         direction = "up" if self.direction_combo.currentText() == "上行" else "down"
 
-        data = {
-            'mmsi': self.mmsi,
-            'name': self.name_edit.text().strip(),
-            'direction': direction,
-            'tug_count': self.tug_count_spin.value(),
-            'cargo': self.cargo_edit.text().strip(),
-            'actual_load': self.actual_load_spin.value(),
-            'rated_load': self.rated_load_spin.value(),
-            'water_level': self.water_level_spin.value(),
-            'weather': self.weather_combo.currentText(),
-            'duty_person': self.duty_person_edit.text().strip(),
-            'pushing_status': self.pushing_combo.currentText(),
-            'remark': self.remark_edit.toPlainText().strip()
-        }
+        data = {'mmsi': self.mmsi, 'name': self.name_edit.text().strip(), 'direction': direction,
+                'tug_count': self.tug_count_spin.value(), 'cargo': self.cargo_edit.text().strip(),
+                'actual_load': self.actual_load_spin.value(), 'rated_load': self.rated_load_spin.value(),
+                'water_level': self.water_level_spin.value(), 'weather': self.weather_combo.currentText(),
+                'duty_person': self.duty_person_edit.text().strip(), 'pushing_status': self.pushing_combo.currentText(),
+                'remark': self.remark_edit.toPlainText().strip(),
+                'forecast_time': self.get_time_timestamp(self.forecast_time_check, self.forecast_time_edit),
+                'supplement_time': self.get_time_timestamp(self.supplement_time_check, self.supplement_time_edit),
+                'start_hang_time': self.get_time_timestamp(self.start_hang_time_check, self.start_hang_time_edit),
+                'half_pole_time': self.get_time_timestamp(self.half_pole_time_check, self.half_pole_time_edit),
+                'enter_channel_time': self.get_time_timestamp(self.enter_channel_time_check,
+                                                              self.enter_channel_time_edit),
+                'exit_channel_time': self.get_time_timestamp(self.exit_channel_time_check, self.exit_channel_time_edit),
+                "reach_id":self.current_reach.get('reach_id', ''),
+                "reach_code":self.existing_record.get('reach_code', ''),
+                }
 
         # 获取时间信息（根据复选框状态决定是否保存）
-        data['forecast_time'] = self.get_time_timestamp(self.forecast_time_check, self.forecast_time_edit)
-        data['supplement_time'] = self.get_time_timestamp(self.supplement_time_check, self.supplement_time_edit)
-        data['start_hang_time'] = self.get_time_timestamp(self.start_hang_time_check, self.start_hang_time_edit)
-        data['half_pole_time'] = self.get_time_timestamp(self.half_pole_time_check, self.half_pole_time_edit)
-        data['enter_channel_time'] = self.get_time_timestamp(self.enter_channel_time_check,
-                                                             self.enter_channel_time_edit)
-        data['exit_channel_time'] = self.get_time_timestamp(self.exit_channel_time_check, self.exit_channel_time_edit)
 
         return data
 
@@ -362,8 +365,8 @@ class PassageRecordEditDialog(QDialog):
         for key, value in data.items():
             if key != 'mmsi':
                 update_fields[key] = value
-
-        success = self.record_manager.update_record(self.mmsi, **update_fields)
+        record=self.existing_record.get('mmsi')
+        success = self.record_manager.update_record(self.mmsi,id, **update_fields)
 
         if success:
             QMessageBox.information(self, "成功", "通行记录已更新")
@@ -382,8 +385,7 @@ class PassageRecordEditDialog(QDialog):
         # 创建新记录
         record = self.record_manager.create_record(
             mmsi=self.mmsi,
-            name=data['name'],
-            direction=data['direction']
+            record=data
         )
 
         if record:
@@ -391,7 +393,8 @@ class PassageRecordEditDialog(QDialog):
             update_fields = {k: v for k, v in data.items()
                              if k not in ['mmsi', 'name', 'direction']}
             if update_fields:
-                self.record_manager.update_record(self.mmsi, **update_fields)
+                id=record['id']
+                self.record_manager.update_record(self.mmsi,id, **update_fields)
 
             QMessageBox.information(self, "成功", "通行记录已创建")
             self.record_saved.emit(data)
